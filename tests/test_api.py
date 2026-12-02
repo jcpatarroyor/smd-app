@@ -1,0 +1,94 @@
+"""Tests of the API: HTTP requests in, status codes and JSON out."""
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ledger import api, storage
+from ledger.db import Account
+
+LUNCH = {
+    "date": "2026-03-05",
+    "account": "checking",
+    "description": "lunch",
+    "category": "restaurants",
+    "amount": "-12.00",
+}
+
+
+@pytest.fixture
+def client(session):
+    """A test client of the API, on the in-memory database with two transactions."""
+    session.add_all([Account(name="checking"), Account(name="savings")])
+    session.commit()
+    storage.add_transaction(
+        session, "checking", Decimal("-39.90"), "groceries", "market", date(2026, 3, 1)
+    )
+    storage.add_transaction(
+        session, "savings", Decimal("1.60"), "interest", "interest", date(2026, 3, 31)
+    )
+
+    def override_session():
+        yield session
+
+    api.app.dependency_overrides[api.get_session] = override_session
+    yield TestClient(api.app)
+    api.app.dependency_overrides.clear()
+
+
+def test_list_accounts(client):
+    response = client.get("/api/accounts")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"name": "checking", "balance": "-39.90"},
+        {"name": "savings", "balance": "1.60"},
+    ]
+
+
+def test_get_a_transaction(client):
+    response = client.get("/api/transactions/1")
+
+    assert response.status_code == 200
+    assert response.json()["description"] == "market"
+
+
+def test_a_missing_transaction_is_404(client):
+    response = client.get("/api/transactions/999")
+
+    assert response.status_code == 404
+
+
+def test_filter_by_category(client):
+    response = client.get("/api/transactions", params={"category": "interest"})
+
+    assert response.status_code == 200
+    assert [t["id"] for t in response.json()] == [2]
+
+
+def test_create_a_transaction(client):
+    response = client.post("/api/transactions", json=LUNCH)
+
+    assert response.status_code == 201
+    assert response.json() == {**LUNCH, "id": 3}
+
+
+def test_an_unknown_account_is_400(client):
+    response = client.post("/api/transactions", json={**LUNCH, "account": "nowhere"})
+
+    assert response.status_code == 400
+
+
+def test_a_bad_date_is_422(client):
+    response = client.post("/api/transactions", json={**LUNCH, "date": "yesterday"})
+
+    assert response.status_code == 422
+
+
+def test_delete_a_transaction(client):
+    response = client.delete("/api/transactions/1")
+
+    assert response.status_code == 204
+    assert client.get("/api/transactions/1").status_code == 404
