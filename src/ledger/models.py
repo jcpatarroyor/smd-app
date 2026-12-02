@@ -7,10 +7,15 @@ from decimal import Decimal
 
 @dataclass(frozen=True)
 class Transaction:
-    """One movement of money in one account. Negative amounts are money going out."""
+    """One movement of money in one account.
+
+    Negative amounts are money going out. ``id`` is the number the database
+    assigned, or ``None`` if the transaction is not stored yet.
+    """
 
     date: date
     account: str
     description: str
     category: str
     amount: Decimal
+    id: int | None = None
